@@ -53,6 +53,7 @@ Public Module SelfTestRunner
         TestSettingsRoundTrip(work)
         TestEditionGates()
         TestWatcher(work)
+        TestCustomRuleEscape(work)
         WriteSamples(outputDir)
 
         Dim summary = $"selftest: {_passed} passed, {_failed} failed"
@@ -360,6 +361,63 @@ Public Module SelfTestRunner
             watcher.Stop()
             Check("監視 停止できる", Not watcher.IsWatching)
         End Using
+    End Sub
+
+
+    ' ---------- カスタムルールの振り分け先逸脱 ----------
+
+    Private Sub TestCustomRuleEscape(work As String)
+        Dim target = Path.Combine(work, "downloads-escape")
+        Dim now = New DateTime(2026, 12, 15, 12, 0, 0)
+        MakeFile(target, "photo.jpg", "jpeg", now.AddDays(-1))
+        Dim options As New ScanOptions With {
+            .TargetFolder = target, .Grouping = DateGrouping.None,
+            .ArchiveEnabled = False, .IncludeEmptyFolders = False,
+            .NowOverride = now,
+            .CustomRuleEvaluator = Function(info) New CustomRuleMatch With {
+                .RuleName = "逸脱ルール", .DestinationFolder = "..\outside"}}
+        Dim plan = Planner.BuildPlan(options)
+        Dim item = plan.Items.FirstOrDefault()
+        Check("逸脱 ルール先が外なら基本ルールへ",
+              item IsNot Nothing AndAlso item.Category = "画像" AndAlso
+              Planner.IsUnder(item.DestinationPath, target))
+        Check("逸脱 警告が出る", plan.Warnings.Count = 1)
+
+        ' ドライブ相対パス(C:outside)は完全修飾でないため基本ルールへ落とす
+        Dim driveRelativeOptions As New ScanOptions With {
+            .TargetFolder = target, .Grouping = DateGrouping.None,
+            .ArchiveEnabled = False, .IncludeEmptyFolders = False,
+            .NowOverride = now,
+            .CustomRuleEvaluator = Function(info) New CustomRuleMatch With {
+                .RuleName = "ドライブ相対ルール", .DestinationFolder = "C:outside"}}
+        Dim drivePlan = Planner.BuildPlan(driveRelativeOptions)
+        Dim driveItem = drivePlan.Items.FirstOrDefault()
+        Check("逸脱 ドライブ相対パスも基本ルールへ",
+              driveItem IsNot Nothing AndAlso driveItem.Category = "画像" AndAlso
+              Planner.IsUnder(driveItem.DestinationPath, target))
+        Check("逸脱 ドライブ相対で警告が出る", drivePlan.Warnings.Count = 1)
+
+        ' ジャンクション先(対象外)の空フォルダを計画に入れない
+        Dim junctionTarget = Path.Combine(work, "downloads-junction")
+        Dim external = Path.Combine(work, "external-empty")
+        Directory.CreateDirectory(junctionTarget)
+        Directory.CreateDirectory(Path.Combine(external, "外の空フォルダ"))
+        Dim junctionPath = Path.Combine(junctionTarget, "リンク")
+        Dim mklink = Global.System.Diagnostics.Process.Start(
+            New Global.System.Diagnostics.ProcessStartInfo("cmd.exe",
+                $"/c mklink /J ""{junctionPath}"" ""{external}""") With {
+                .UseShellExecute = False, .CreateNoWindow = True})
+        mklink.WaitForExit()
+        If Directory.Exists(junctionPath) Then
+            Dim junctionPlan = Planner.BuildPlan(New ScanOptions With {
+                .TargetFolder = junctionTarget, .ArchiveEnabled = False,
+                .IncludeEmptyFolders = True, .NowOverride = now})
+            Check("リンク 先の空フォルダは計画に入らない",
+                  junctionPlan.CountOf(PlanKind.RemoveEmptyFolder) = 0,
+                  $"(actual={junctionPlan.CountOf(PlanKind.RemoveEmptyFolder)})")
+        Else
+            Check("リンク ジャンクション作成不可のため省略", True)
+        End If
     End Sub
 
     ' ---------- サンプル ----------

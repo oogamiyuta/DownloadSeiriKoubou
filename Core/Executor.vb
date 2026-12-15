@@ -127,6 +127,10 @@ Public Class PlanExecutor
                 If Not Directory.Exists(item.SourcePath) Then
                     Throw New DirectoryNotFoundException("空フォルダが見つかりません(既に削除済み?)")
                 End If
+                If (File.GetAttributes(item.SourcePath) And
+                    FileAttributes.ReparsePoint) <> 0 Then
+                    Throw New InvalidOperationException("リンク先のフォルダは削除しません。")
+                End If
                 ' 実行直前に再確認: 中身が増えていたら消さない
                 If Directory.EnumerateFileSystemEntries(item.SourcePath).Any() Then
                     Throw New InvalidOperationException("中身が増えたため削除を中止しました。再度プレビューしてください。")
