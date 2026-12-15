@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>DownloadSeiriKoubou</RootNamespace>
+    <AssemblyName>DownloadSeiriKoubou</AssemblyName>
+    <StartupObject>DownloadSeiriKoubou.Program</StartupObject>
+    <MyType>Empty</MyType>
+    <OptionStrict>On</OptionStrict>
+    <OptionExplicit>On</OptionExplicit>
+    <OptionInfer>On</OptionInfer>
+    <Nullable>disable</Nullable>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>ダウンロード整理工房(無料版)</Product>
+    <Description>ダウンロードフォルダを種類と日付で自動振り分けするツール「ダウンロード整理工房」無料版</Description>
+    <Company>大狼ユタ</Company>
+    <Authors>大狼ユタ</Authors>
+    <Copyright>Copyright (c) 2026 大狼ユタ</Copyright>
+  </PropertyGroup>
+
+</Project>

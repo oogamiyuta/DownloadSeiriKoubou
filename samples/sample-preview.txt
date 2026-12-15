@@ -1,0 +1,12 @@
+ダウンロード整理工房 プレビュー(無料版)
+対象: D:\Sample\Downloads
+振り分け先: D:\Sample\Downloads
+作成日時: 2026-12-15 12:00:00
+移動 3件 / アーカイブ提案 1件 / 空フォルダ削除 1件 / 対象外 1件
+
+[実行] 移動: sample-photo.jpg -> D:\Sample\Downloads\画像\2026-12\sample-photo.jpg (拡張子「.jpg」は画像カテゴリ)
+[実行] 移動: sample-doc.pdf -> D:\Sample\Downloads\文書\2026-12\sample-doc.pdf (拡張子「.pdf」は文書カテゴリ)
+[実行] 移動: sample-pack.zip -> D:\Sample\Downloads\圧縮\2026-12\sample-pack.zip (拡張子「.zip」は圧縮カテゴリ)
+[提案] アーカイブ提案: old-report.pdf -> D:\Sample\Downloads\アーカイブ\2026-08\old-report.pdf (最終更新から120日経過(90日以上)のためアーカイブ提案)
+[実行] 空フォルダ削除: D:\Sample\Downloads\空フォルダA (中身が空のフォルダ(ゴミ箱へ送ります))
+[対象外] downloading.zip.crdownload (ダウンロード途中の可能性があるため対象外)
