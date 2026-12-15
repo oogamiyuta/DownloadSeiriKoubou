@@ -53,6 +53,7 @@ Public Module SelfTestRunner
         TestSettingsRoundTrip(work)
         TestEditionGates()
         TestWatcher(work)
+        TestCustomRuleEscape(work)
         WriteSamples(outputDir)
 
         Dim summary = $"selftest: {_passed} passed, {_failed} failed"
@@ -360,6 +361,27 @@ Public Module SelfTestRunner
             watcher.Stop()
             Check("監視 停止できる", Not watcher.IsWatching)
         End Using
+    End Sub
+
+
+    ' ---------- カスタムルールの振り分け先逸脱 ----------
+
+    Private Sub TestCustomRuleEscape(work As String)
+        Dim target = Path.Combine(work, "downloads-escape")
+        Dim now = New DateTime(2026, 12, 15, 12, 0, 0)
+        MakeFile(target, "photo.jpg", "jpeg", now.AddDays(-1))
+        Dim options As New ScanOptions With {
+            .TargetFolder = target, .Grouping = DateGrouping.None,
+            .ArchiveEnabled = False, .IncludeEmptyFolders = False,
+            .NowOverride = now,
+            .CustomRuleEvaluator = Function(info) New CustomRuleMatch With {
+                .RuleName = "逸脱ルール", .DestinationFolder = "..\outside"}}
+        Dim plan = Planner.BuildPlan(options)
+        Dim item = plan.Items.FirstOrDefault()
+        Check("逸脱 ルール先が外なら基本ルールへ",
+              item IsNot Nothing AndAlso item.Category = "画像" AndAlso
+              Planner.IsUnder(item.DestinationPath, target))
+        Check("逸脱 警告が出る", plan.Warnings.Count = 1)
     End Sub
 
     ' ---------- サンプル ----------

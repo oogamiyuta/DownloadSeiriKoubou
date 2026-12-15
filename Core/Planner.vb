@@ -115,7 +115,7 @@ Public Module Planner
                 Continue For
             End If
 
-            Dim item = BuildFileItem(info, target, destRoot, options, now)
+            Dim item = BuildFileItem(info, target, destRoot, options, now, plan.Warnings)
             If item Is Nothing Then
                 plan.Skipped.Add(New SkippedItem With {.Path = filePath, .Reason = "既に振り分け先にあるため対象外"})
                 Continue For
@@ -162,7 +162,8 @@ Public Module Planner
     End Function
 
     Private Function BuildFileItem(info As FileInfo, target As String, destRoot As String,
-                                   options As ScanOptions, now As DateTime) As PlanItem
+                                   options As ScanOptions, now As DateTime,
+                                   warnings As List(Of String)) As PlanItem
         ' 有料版カスタムルールが最優先
         If options.CustomRuleEvaluator IsNot Nothing Then
             Dim match = options.CustomRuleEvaluator(info)
@@ -170,6 +171,12 @@ Public Module Planner
                 Dim destDir = If(Path.IsPathRooted(match.DestinationFolder),
                                  Path.GetFullPath(match.DestinationFolder),
                                  Path.GetFullPath(Path.Combine(destRoot, match.DestinationFolder)))
+                If Not Path.IsPathRooted(match.DestinationFolder) AndAlso
+                   Not IsUnder(destDir, destRoot) Then
+                    ' 相対指定が振り分け先ルートの外へ出るルールは適用せず、基本ルールに落とす
+                    warnings.Add($"ルール「{match.RuleName}」の振り分け先が振り分け先ルートの外のため、" &
+                                 $"「{info.Name}」には基本ルールを適用しました。")
+                Else
                 If String.Equals(TrimEndSeparator(destDir), target, StringComparison.OrdinalIgnoreCase) Then
                     Return Nothing
                 End If
@@ -183,6 +190,7 @@ Public Module Planner
                     .SizeBytes = info.Length,
                     .ModifiedAt = info.LastWriteTime,
                     .Selected = True}
+                End If
             End If
         End If
 
@@ -278,14 +286,22 @@ Public Module Planner
                 Return empty
             End Function
 
-        Try
-            For Each dirPath In Directory.EnumerateDirectories(
-                    target, "*", SearchOption.AllDirectories)
+        ' 読めないサブフォルダがあっても、他の枝の走査を止めない
+        Dim stack As New Stack(Of String)
+        stack.Push(target)
+        While stack.Count > 0
+            Dim current = stack.Pop()
+            Dim subDirs As String() = {}
+            Try
+                subDirs = Directory.GetDirectories(current)
+            Catch
+                Continue While
+            End Try
+            For Each dirPath In subDirs
                 If isEffectivelyEmpty(dirPath) Then result.Add(dirPath)
+                stack.Push(dirPath)
             Next
-        Catch
-            ' 読めないサブフォルダがあっても、読めた分だけ返す
-        End Try
+        End While
         Return result.OrderByDescending(Function(p) p.Length).ToList()
     End Function
 
