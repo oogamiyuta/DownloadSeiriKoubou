@@ -168,11 +168,14 @@ Public Module Planner
         If options.CustomRuleEvaluator IsNot Nothing Then
             Dim match = options.CustomRuleEvaluator(info)
             If match IsNot Nothing AndAlso Not String.IsNullOrWhiteSpace(match.DestinationFolder) Then
-                Dim destDir = If(Path.IsPathRooted(match.DestinationFolder),
+                Dim fullyQualified = Path.IsPathFullyQualified(match.DestinationFolder)
+                Dim rootedButRelative = Path.IsPathRooted(match.DestinationFolder) AndAlso
+                                        Not fullyQualified
+                Dim destDir = If(fullyQualified,
                                  Path.GetFullPath(match.DestinationFolder),
                                  Path.GetFullPath(Path.Combine(destRoot, match.DestinationFolder)))
-                If Not Path.IsPathRooted(match.DestinationFolder) AndAlso
-                   Not IsUnder(destDir, destRoot) Then
+                If rootedButRelative OrElse
+                   (Not fullyQualified AndAlso Not IsUnder(destDir, destRoot)) Then
                     ' 相対指定が振り分け先ルートの外へ出るルールは適用せず、基本ルールに落とす
                     warnings.Add($"ルール「{match.RuleName}」の振り分け先が振り分け先ルートの外のため、" &
                                  $"「{info.Name}」には基本ルールを適用しました。")
@@ -299,7 +302,18 @@ Public Module Planner
             End Try
             For Each dirPath In subDirs
                 If isEffectivelyEmpty(dirPath) Then result.Add(dirPath)
-                stack.Push(dirPath)
+                ' リンク(ジャンクション等)の先や隠し/システム、振り分け先配下へは降りない。
+                ' 降りると対象フォルダ外の空フォルダが計画に入ってしまうため。
+                Try
+                    Dim attrs = File.GetAttributes(dirPath)
+                    If (attrs And (FileAttributes.ReparsePoint Or FileAttributes.Hidden Or
+                                   FileAttributes.System)) = 0 AndAlso
+                       Not isExcluded(dirPath) Then
+                        stack.Push(dirPath)
+                    End If
+                Catch
+                    ' 読めないフォルダへは降りない
+                End Try
             Next
         End While
         Return result.OrderByDescending(Function(p) p.Length).ToList()
