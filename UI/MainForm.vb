@@ -22,6 +22,7 @@ Public Class MainForm
     Protected _archiveDays As NumericUpDown
     Protected _emptyCheck As CheckBox
     Protected _autoExecuteCheck As CheckBox
+    Protected _sameNameCombo As ComboBox
     Protected _watchButton As Button
     Protected _grid As DataGridView
     Protected _logBox As TextBox
@@ -108,7 +109,14 @@ Public Class MainForm
         _emptyCheck = New CheckBox With {.Text = "空フォルダ削除", .AutoSize = True,
                                          .Margin = New Padding(10, 6, 2, 0)}
         toolbar.Controls.Add(_emptyCheck)
+        toolbar.Controls.Add(MakeLabel("同名ファイル:"))
+        _sameNameCombo = New ComboBox With {
+            .DropDownStyle = ComboBoxStyle.DropDownList, .Width = 170}
+        _sameNameCombo.Items.AddRange({"名前(2)に回避して移動", "スキップ(上書きしない)"})
+        toolbar.Controls.Add(_sameNameCombo)
+        toolbar.Controls.Add(MakeButton("振り分けルール", AddressOf OnSimpleRulesClicked))
         toolbar.Controls.Add(MakeButton("プレビュー作成", AddressOf OnPreviewClicked))
+        toolbar.Controls.Add(MakeButton("プレビューをコピー", AddressOf OnCopyPreviewClicked))
         toolbar.Controls.Add(MakeButton("選択した項目を実行", AddressOf OnExecuteClicked))
         toolbar.Controls.Add(MakeButton("元に戻す(直近)", AddressOf OnUndoClicked))
         _watchButton = MakeButton("監視開始", AddressOf OnWatchClicked)
@@ -193,6 +201,7 @@ Public Class MainForm
                                       Math.Min(_archiveDays.Maximum, _settings.ArchiveAfterDays))
         _emptyCheck.Checked = _settings.IncludeEmptyFolders
         _autoExecuteCheck.Checked = _settings.WatchAutoExecute
+        _sameNameCombo.SelectedIndex = Math.Max(0, Math.Min(1, _settings.SameNamePolicy))
     End Sub
 
     Protected Sub SaveSettingsFromUi()
@@ -203,6 +212,7 @@ Public Class MainForm
         _settings.ArchiveAfterDays = CInt(_archiveDays.Value)
         _settings.IncludeEmptyFolders = _emptyCheck.Checked
         _settings.WatchAutoExecute = _autoExecuteCheck.Checked
+        _settings.SameNamePolicy = Math.Max(0, _sameNameCombo.SelectedIndex)
         Try
             SettingsStore.SaveSettings(SettingsStore.DefaultSettingsPath(), _settings)
         Catch ex As Exception
@@ -271,6 +281,26 @@ Public Class MainForm
         RefreshPreview()
     End Sub
 
+    Private Sub OnSimpleRulesClicked(sender As Object, e As EventArgs)
+        Using form As New SimpleRuleForm(_settings)
+            If form.ShowDialog(Me) = DialogResult.OK Then
+                SaveSettingsFromUi()
+                LogMessage($"振り分けルールを保存しました({_settings.SimpleRules.Count}件)。")
+                RefreshPreview()
+            End If
+        End Using
+    End Sub
+
+    Private Sub OnCopyPreviewClicked(sender As Object, e As EventArgs)
+        If _plan Is Nothing Then
+            MessageBox.Show("先に「プレビュー作成」を押してください。", "確認",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return
+        End If
+        Clipboard.SetText(Planner.FormatPlanPreview(_plan))
+        SetStatus("プレビューをクリップボードにコピーしました。")
+    End Sub
+
     Private Sub OnExecuteClicked(sender As Object, e As EventArgs)
         If _plan Is Nothing Then
             MessageBox.Show("先に「プレビュー作成」を押してください。", "確認",
@@ -291,7 +321,9 @@ Public Class MainForm
             $"選択した{selected.Count}件を実行しますか?" & vbLf &
             $"移動 {moves}件 / アーカイブ {archives}件 / " &
             $"空フォルダ削除(ゴミ箱へ) {empties}件 / ゴミ箱へ {recycles}件" & vbLf & vbLf &
-            "上書きはしません。同名の場合は「名前(2)」の形で回避します。" &
+            If(_settings.SameNamePolicy = CInt(SameNamePolicy.Skip),
+               "上書きはしません。同名ファイルがある項目はスキップします。",
+               "上書きはしません。同名の場合は「名前(2)」の形で回避します。") &
             "実行後は「元に戻す(直近)」で移動と空フォルダを戻せます。",
             "実行の確認", MessageBoxButtons.YesNo, MessageBoxIcon.Question)
         If confirm <> DialogResult.Yes Then Return
@@ -315,8 +347,14 @@ Public Class MainForm
     End Sub
 
     Private Sub OnUndoClicked(sender As Object, e As EventArgs)
+        Dim summary = _executor.PeekUndoSummary()
+        If summary = "" Then
+            MessageBox.Show("元に戻せる操作がありません。", "確認",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information)
+            Return
+        End If
         Dim confirm = MessageBox.Show(
-            "直近の実行を元に戻しますか?" & vbLf &
+            $"{summary}を元に戻しますか?" & vbLf &
             "移動したファイルは元の場所へ戻し、消した空フォルダは作り直します。" &
             "ゴミ箱へ送ったファイルはゴミ箱から手動で復元してください。",
             "元に戻す確認", MessageBoxButtons.YesNo, MessageBoxIcon.Question)

@@ -19,6 +19,71 @@ Public Enum DateGrouping
     YearMonth = 2
 End Enum
 
+''' <summary>移動先に同名ファイルがある場合の扱い。</summary>
+Public Enum SameNamePolicy
+    ''' <summary>「名前(2).拡張子」に回避して移動する(既定)。</summary>
+    Rename = 0
+    ''' <summary>上書きも回避移動もせず、そのファイルをスキップする。</summary>
+    Skip = 1
+End Enum
+
+''' <summary>
+''' 無料版・有料版共通の簡単振り分けルール。
+''' 拡張子(カンマ区切り)とファイル名キーワードの両方を指定した場合はAND。
+''' 振り分け先は振り分け先ルート配下の相対フォルダのみ。
+''' サイズ・経過日数や複数セットの切り替えは有料版ルールセットの担当。
+''' </summary>
+Public Class SimpleSortRule
+    Public Property Name As String = ""
+    Public Property Extensions As String = ""
+    Public Property Keyword As String = ""
+    Public Property DestinationSubfolder As String = ""
+    Public Property Enabled As Boolean = True
+
+    Public Function ExtensionList() As List(Of String)
+        Return If(Extensions, "").Split(","c, ";"c, " "c).
+            Select(Function(e) e.Trim().TrimStart("."c).ToLowerInvariant()).
+            Where(Function(e) e <> "").Distinct().ToList()
+    End Function
+
+    Public Function Matches(info As FileInfo) As Boolean
+        If Not Enabled OrElse Validate() <> "" Then Return False
+        Dim exts = ExtensionList()
+        If exts.Count > 0 Then
+            Dim ext = Path.GetExtension(info.Name).TrimStart("."c).ToLowerInvariant()
+            If Not exts.Contains(ext) Then Return False
+        End If
+        If Not String.IsNullOrWhiteSpace(Keyword) AndAlso
+           info.Name.IndexOf(Keyword.Trim(), StringComparison.OrdinalIgnoreCase) < 0 Then
+            Return False
+        End If
+        Return True
+    End Function
+
+    Public Function Validate() As String
+        If ExtensionList().Count = 0 AndAlso String.IsNullOrWhiteSpace(Keyword) Then
+            Return "拡張子かファイル名キーワードのどちらかを指定してください。"
+        End If
+        If String.IsNullOrWhiteSpace(DestinationSubfolder) Then
+            Return "振り分け先フォルダが空です。"
+        End If
+        If Path.IsPathRooted(DestinationSubfolder.Trim()) Then
+            Return "振り分け先は相対フォルダで指定してください。"
+        End If
+        For Each segment In DestinationSubfolder.Split(
+                Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            If segment.Trim() = ".." Then Return "振り分け先に「..」は使えません。"
+        Next
+        Return ""
+    End Function
+
+    Public Function Clone() As SimpleSortRule
+        Return New SimpleSortRule With {
+            .Name = Name, .Extensions = Extensions, .Keyword = Keyword,
+            .DestinationSubfolder = DestinationSubfolder, .Enabled = Enabled}
+    End Function
+End Class
+
 ''' <summary>
 ''' カスタムルールの一致結果。有料版のルールセットが返し、
 ''' 無料版の基本ルールより優先される。DestinationFolder が相対パスの場合は
@@ -45,6 +110,9 @@ Public Class ScanOptions
     Public Property NowOverride As DateTime? = Nothing
     ''' <summary>有料版ルールセットの評価関数。無料版ではNothing。</summary>
     Public Property CustomRuleEvaluator As Func(Of FileInfo, CustomRuleMatch) = Nothing
+    ''' <summary>共通の簡単ルール(拡張子・キーワード)。有料版ルールより後、基本ルールより前に評価。</summary>
+    Public Property SimpleRules As New List(Of SimpleSortRule)
+    Public Property SameNamePolicy As SameNamePolicy = SameNamePolicy.Rename
 
     Public Function Now() As DateTime
         Return If(NowOverride.HasValue, NowOverride.Value, DateTime.Now)
@@ -91,6 +159,7 @@ Public Class CleanupPlan
     Public Property TargetFolder As String = ""
     Public Property DestinationRoot As String = ""
     Public Property CreatedAt As DateTime = DateTime.Now
+    Public Property SameNamePolicy As SameNamePolicy = SameNamePolicy.Rename
     Public Property Items As New List(Of PlanItem)
     Public Property Skipped As New List(Of SkippedItem)
     Public Property Warnings As New List(Of String)

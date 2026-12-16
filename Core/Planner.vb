@@ -68,6 +68,7 @@ Public Module Planner
         Dim plan As New CleanupPlan With {
             .TargetFolder = If(options.TargetFolder, ""),
             .DestinationRoot = options.EffectiveDestinationRoot(),
+            .SameNamePolicy = options.SameNamePolicy,
             .CreatedAt = options.Now()}
 
         Dim errorMessage = ValidateTargetFolder(options.TargetFolder)
@@ -114,20 +115,48 @@ Public Module Planner
                 plan.Skipped.Add(New SkippedItem With {.Path = filePath, .Reason = "ダウンロード途中の可能性があるため対象外"})
                 Continue For
             End If
+            If CategoryClassifier.HasIncompleteCompanion(filePath) Then
+                plan.Skipped.Add(New SkippedItem With {
+                    .Path = filePath,
+                    .Reason = "同名のダウンロード途中ファイルがあるため、完了まで対象外"})
+                Continue For
+            End If
+            Dim inUseReason As String = ""
+            If FileSafety.IsInUse(filePath, inUseReason) Then
+                plan.Skipped.Add(New SkippedItem With {.Path = filePath, .Reason = inUseReason})
+                Continue For
+            End If
 
             Dim item = BuildFileItem(info, target, destRoot, options, now, plan.Warnings)
             If item Is Nothing Then
                 plan.Skipped.Add(New SkippedItem With {.Path = filePath, .Reason = "既に振り分け先にあるため対象外"})
                 Continue For
             End If
-            item.DestinationPath = UniquifyDestination(item.DestinationPath, plannedDestinations)
+            Dim collides = File.Exists(item.DestinationPath) OrElse
+                           Directory.Exists(item.DestinationPath) OrElse
+                           plannedDestinations.Contains(item.DestinationPath)
+            If collides AndAlso options.SameNamePolicy = SameNamePolicy.Skip Then
+                plan.Skipped.Add(New SkippedItem With {
+                    .Path = filePath,
+                    .Reason = $"移動先に同名ファイルがあるためスキップ(上書きしません): {item.DestinationPath}"})
+                Continue For
+            End If
+            If collides Then
+                item.DestinationPath = UniquifyDestination(item.DestinationPath, plannedDestinations)
+                item.Reason &= $" / 同名回避のため {Path.GetFileName(item.DestinationPath)} として移動"
+            End If
             plannedDestinations.Add(item.DestinationPath)
             plan.Items.Add(item)
         Next
 
         ' --- 空フォルダ ---
         If options.IncludeEmptyFolders Then
-            For Each dirPath In FindEmptyFolders(target, destRoot)
+            Dim protectedNames = If(options.SimpleRules, New List(Of SimpleSortRule)).
+                Where(Function(r) r.Enabled AndAlso r.Validate() = "").
+                Select(Function(r) r.DestinationSubfolder.Trim().
+                    Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)(0)).
+                ToList()
+            For Each dirPath In FindEmptyFolders(target, destRoot, protectedNames)
                 plan.Items.Add(New PlanItem With {
                     .Kind = PlanKind.RemoveEmptyFolder,
                     .SourcePath = dirPath,
@@ -197,6 +226,41 @@ Public Module Planner
             End If
         End If
 
+        ' 共通の簡単ルール(拡張子・キーワード)。有料版ルールセットの次に評価する
+        If options.SimpleRules IsNot Nothing Then
+            For Each rule In options.SimpleRules
+                If Not rule.Matches(info) Then Continue For
+                Dim ruleDestDir = Path.GetFullPath(
+                    Path.Combine(destRoot, rule.DestinationSubfolder.Trim()))
+                If Not IsUnder(ruleDestDir, destRoot) Then
+                    warnings.Add($"簡単ルール「{rule.Name}」の振り分け先が振り分け先ルートの外のため、" &
+                                 $"「{info.Name}」には適用しませんでした。")
+                    Continue For
+                End If
+                If String.Equals(TrimEndSeparator(ruleDestDir), target,
+                                 StringComparison.OrdinalIgnoreCase) Then
+                    Return Nothing
+                End If
+                Dim conditions As New List(Of String)
+                If rule.ExtensionList().Count > 0 Then
+                    conditions.Add($"拡張子={rule.Extensions.Trim()}")
+                End If
+                If Not String.IsNullOrWhiteSpace(rule.Keyword) Then
+                    conditions.Add($"名前に「{rule.Keyword.Trim()}」を含む")
+                End If
+                Return New PlanItem With {
+                    .Kind = PlanKind.MoveFile,
+                    .SourcePath = info.FullName,
+                    .DestinationPath = Path.Combine(ruleDestDir, info.Name),
+                    .Category = If(String.IsNullOrWhiteSpace(rule.Name),
+                                   "振り分けルール", rule.Name.Trim()),
+                    .Reason = $"簡単ルールに一致({String.Join(" / ", conditions)})",
+                    .SizeBytes = info.Length,
+                    .ModifiedAt = info.LastWriteTime,
+                    .Selected = True}
+            Next
+        End If
+
         Dim ageDays = (now - info.LastWriteTime).TotalDays
         If options.ArchiveEnabled AndAlso ageDays >= Math.Max(1, options.ArchiveAfterDays) Then
             Dim destDir = Path.Combine(destRoot, CategoryClassifier.ArchiveFolderName,
@@ -231,10 +295,18 @@ Public Module Planner
     ''' 空フォルダ一覧(深い順)。振り分け先配下とカテゴリフォルダは除く。
     ''' 「空のサブフォルダだけを含むフォルダ」も、まとめて消せるよう含める。
     ''' </summary>
-    Public Function FindEmptyFolders(target As String, destRoot As String) As List(Of String)
+    Public Function FindEmptyFolders(target As String, destRoot As String,
+                                     Optional extraProtectedNames As IEnumerable(Of String) = Nothing) As List(Of String)
         Dim result As New List(Of String)
         Dim categoryNames As New HashSet(Of String)(
             CategoryClassifier.AllCategoryNames(), StringComparer.OrdinalIgnoreCase)
+        If extraProtectedNames IsNot Nothing Then
+            For Each protectedName In extraProtectedNames
+                If Not String.IsNullOrWhiteSpace(protectedName) Then
+                    categoryNames.Add(protectedName.Trim())
+                End If
+            Next
+        End If
         Dim memo As New Dictionary(Of String, Boolean)(StringComparer.OrdinalIgnoreCase)
 
         Dim isExcluded As Func(Of String, Boolean) =
@@ -357,6 +429,9 @@ Public Module Planner
         sb.AppendLine($"対象: {plan.TargetFolder}")
         sb.AppendLine($"振り分け先: {plan.DestinationRoot}")
         sb.AppendLine($"作成日時: {plan.CreatedAt:yyyy-MM-dd HH:mm:ss}")
+        sb.AppendLine($"同名ファイルの扱い: " &
+                      If(plan.SameNamePolicy = SameNamePolicy.Skip,
+                         "スキップ(上書きしない)", "名前(2)に回避して移動"))
         sb.AppendLine($"移動 {plan.CountOf(PlanKind.MoveFile)}件 / " &
                       $"アーカイブ提案 {plan.CountOf(PlanKind.ArchiveFile)}件 / " &
                       $"空フォルダ削除 {plan.CountOf(PlanKind.RemoveEmptyFolder)}件 / " &

@@ -112,9 +112,22 @@ Public Class PlanExecutor
                 If String.IsNullOrWhiteSpace(item.DestinationPath) Then
                     Throw New InvalidOperationException("移動先が指定されていません。")
                 End If
+                EnsureUnchangedSincePreview(item)
+                EnsureNotInUse(item.SourcePath)
+                If CategoryClassifier.HasIncompleteCompanion(item.SourcePath) Then
+                    Throw New InvalidOperationException(
+                        "同名のダウンロード途中ファイルがあるためスキップしました。完了後に再度プレビューしてください。")
+                End If
                 Dim destDir = Path.GetDirectoryName(Path.GetFullPath(item.DestinationPath))
                 Directory.CreateDirectory(destDir)
-                ' プレビュー後に同名ファイルができていたら、ここでも上書きせず回避する
+                ' プレビュー後に同名ファイルができていたら上書きしない。
+                ' スキップ設定なら回避移動もせず、この項目だけ中止する。
+                If (File.Exists(item.DestinationPath) OrElse
+                    Directory.Exists(item.DestinationPath)) AndAlso
+                   plan.SameNamePolicy = SameNamePolicy.Skip Then
+                    Throw New InvalidOperationException(
+                        "移動先に同名ファイルがあるためスキップしました(上書きしません)。")
+                End If
                 Dim actualDest = Planner.UniquifyDestination(item.DestinationPath)
                 File.Move(item.SourcePath, actualDest)
                 entry.DestinationPath = actualDest
@@ -143,6 +156,8 @@ Public Class PlanExecutor
                 If Not File.Exists(item.SourcePath) Then
                     Throw New FileNotFoundException("ファイルが見つかりません(既に削除済み?)", item.SourcePath)
                 End If
+                EnsureUnchangedSincePreview(item)
+                EnsureNotInUse(item.SourcePath)
                 _recycleBin.SendFile(item.SourcePath)
                 entry.DestinationPath = ""
                 entry.Message = "ゴミ箱へ送りました(復元はゴミ箱から手動で行ってください)"
@@ -151,6 +166,35 @@ Public Class PlanExecutor
                 Throw New InvalidOperationException($"未知の項目種類です: {item.Kind}")
         End Select
     End Sub
+
+    ''' <summary>プレビュー後に内容が変わったファイルは実行しない。</summary>
+    Private Shared Sub EnsureUnchangedSincePreview(item As PlanItem)
+        If item.ModifiedAt = DateTime.MinValue Then Return
+        Dim info As New FileInfo(item.SourcePath)
+        If info.Length <> item.SizeBytes OrElse info.LastWriteTime <> item.ModifiedAt Then
+            Throw New InvalidOperationException(
+                "プレビュー後にファイルが変更されたためスキップしました。再度プレビューしてください。")
+        End If
+    End Sub
+
+    Private Shared Sub EnsureNotInUse(path As String)
+        Dim reason As String = ""
+        If FileSafety.IsInUse(path, reason) Then
+            Throw New InvalidOperationException(
+                "使用中のためスキップしました。閉じてから再度プレビューしてください。")
+        End If
+    End Sub
+
+    ''' <summary>直近1回分undoの対象件数の説明(確認ダイアログ用)。</summary>
+    Public Function PeekUndoSummary() As String
+        Dim logPath = FindLatestUndoableLogPath()
+        If logPath = "" Then Return ""
+        Dim log = LoadLog(logPath)
+        If log Is Nothing Then Return ""
+        Dim count = log.Entries.Where(
+            Function(e) e.Status = "done" OrElse e.Status = "undo-failed").Count()
+        Return $"直近の実行({log.CreatedAt})の{count}件"
+    End Function
 
     ''' <summary>直近の未undo操作ログを元に戻す。</summary>
     Public Function UndoLast() As UndoResult
@@ -171,7 +215,15 @@ Public Class PlanExecutor
 
         For i = log.Entries.Count - 1 To 0 Step -1
             Dim entry = log.Entries(i)
-            If entry.Status <> "done" Then Continue For
+            If entry.Status <> "done" AndAlso entry.Status <> "undo-failed" Then Continue For
+            If entry.Kind = "recycle-file" Then
+                ' ゴミ箱送付は自動では戻せない。失敗として残すと
+                ' それより前の操作までundoできなくなるため、対象外として確定する。
+                entry.Status = "undo-skipped"
+                entry.Message = "ゴミ箱へ送ったファイルはゴミ箱から手動で復元してください。"
+                result.Messages.Add($"対象外: {Path.GetFileName(entry.SourcePath)}(ゴミ箱から手動復元)")
+                Continue For
+            End If
             Try
                 UndoEntry(entry)
                 entry.Status = "undone"
@@ -185,7 +237,12 @@ Public Class PlanExecutor
             End Try
         Next
 
-        log.UndoneAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+        ' 失敗が残る間は完了扱いにせず、原因を直して再試行できるようにする
+        If result.Failed = 0 Then
+            log.UndoneAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+        Else
+            result.Messages.Add("戻せなかった項目があります。原因を直してから、もう一度「元に戻す(直近)」を押すと再試行できます。")
+        End If
         SaveLogTo(logPath, log)
         Return result
     End Function
@@ -257,7 +314,8 @@ Public Class PlanExecutor
         For Each candidate In candidates
             Dim log = LoadLog(candidate)
             If log IsNot Nothing AndAlso String.IsNullOrEmpty(log.UndoneAt) AndAlso
-               log.Entries.Any(Function(e) e.Status = "done") Then
+               log.Entries.Any(Function(e) e.Status = "done" OrElse
+                                            e.Status = "undo-failed") Then
                 Return candidate
             End If
         Next
