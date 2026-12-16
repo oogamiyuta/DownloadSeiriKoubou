@@ -29,6 +29,7 @@ Public Class AppSettings
             .SameNamePolicy = CType(Math.Max(0, Math.Min(1, SameNamePolicy)),
                                     Global.DownloadSeiriKoubou.SameNamePolicy),
             .SimpleRules = If(SimpleRules, New List(Of SimpleSortRule)).
+                Where(Function(r) r IsNot Nothing).
                 Select(Function(r) r.Clone()).ToList()}
     End Function
 End Class

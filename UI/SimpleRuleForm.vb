@@ -21,6 +21,7 @@ Public Class SimpleRuleForm
     Public Sub New(settings As AppSettings)
         _settings = settings
         _rules = If(settings.SimpleRules, New List(Of SimpleSortRule)).
+            Where(Function(r) r IsNot Nothing).
             Select(Function(r) r.Clone()).ToList()
         BuildUi()
         RefreshGrid()
@@ -114,10 +115,10 @@ Public Class SimpleRuleForm
         _grid.Rows.Clear()
         For Each rule In _rules
             Dim conditions As New List(Of String)
-            If rule.Extensions.Trim() <> "" Then conditions.Add($"拡張子={rule.Extensions.Trim()}")
-            If rule.Keyword.Trim() <> "" Then conditions.Add($"名前~{rule.Keyword.Trim()}")
+            If If(rule.Extensions, "").Trim() <> "" Then conditions.Add($"拡張子={rule.Extensions.Trim()}")
+            If If(rule.Keyword, "").Trim() <> "" Then conditions.Add($"名前~{rule.Keyword.Trim()}")
             Dim rowIndex = _grid.Rows.Add(
-                If(rule.Name.Trim() = "", "(名前なし)", rule.Name),
+                If(If(rule.Name, "").Trim() = "", "(名前なし)", rule.Name),
                 String.Join(" / ", conditions),
                 rule.DestinationSubfolder,
                 If(rule.Enabled, "有効", "無効"))
