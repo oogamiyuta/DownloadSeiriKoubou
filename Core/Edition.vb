@@ -55,6 +55,13 @@ Public Module EditionGate
         End Get
     End Property
 
+    ''' <summary>拡張子・キーワードの簡単ルールは無料版・有料版共通。</summary>
+    Public ReadOnly Property CanUseSimpleRules As Boolean
+        Get
+            Return True
+        End Get
+    End Property
+
     ' --- 有料版のみ(無料版では案内表示だけ) ---
     Public ReadOnly Property CanUseRuleSets As Boolean
         Get

@@ -51,9 +51,23 @@ Public Module CategoryClassifier
     ''' </summary>
     Public Function IsIncompleteDownload(fileName As String) As Boolean
         Dim lower = If(fileName, "").ToLowerInvariant()
-        Return lower.EndsWith(".crdownload") OrElse lower.EndsWith(".part") OrElse
-               lower.EndsWith(".partial") OrElse lower.EndsWith(".download") OrElse
-               lower.EndsWith(".tmp") OrElse lower.EndsWith(".opdownload")
+        Return IncompleteSuffixes.Any(Function(s) lower.EndsWith(s))
+    End Function
+
+    Private ReadOnly IncompleteSuffixes As String() = {
+        ".crdownload", ".part", ".partial", ".download", ".tmp",
+        ".opdownload", ".aria2", ".!ut", ".bc!", ".dctmp", ".filepart"}
+
+    ''' <summary>
+    ''' 本体名+一時拡張子の同名ファイルが隣にあるか。
+    ''' 例: report.zip の隣に report.zip.crdownload がある間は、
+    ''' report.zip 自体もダウンロード完了前として扱う。
+    ''' </summary>
+    Public Function HasIncompleteCompanion(filePath As String) As Boolean
+        If String.IsNullOrEmpty(filePath) OrElse IsIncompleteDownload(filePath) Then
+            Return False
+        End If
+        Return IncompleteSuffixes.Any(Function(s) File.Exists(filePath & s))
     End Function
 
     ''' <summary>日付フォルダ名。GroupingがNoneなら空文字。</summary>

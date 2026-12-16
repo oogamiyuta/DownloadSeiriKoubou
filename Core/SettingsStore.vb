@@ -13,6 +13,10 @@ Public Class AppSettings
     Public Property IncludeEmptyFolders As Boolean = True
     ''' <summary>監視中に自動実行するか。既定はOFF(プレビュー更新のみ)。</summary>
     Public Property WatchAutoExecute As Boolean = False
+    ''' <summary>SameNamePolicyの値(0=名前(2)に回避、1=同名はスキップ)。</summary>
+    Public Property SameNamePolicy As Integer = CInt(Global.DownloadSeiriKoubou.SameNamePolicy.Rename)
+    ''' <summary>共通の簡単振り分けルール(拡張子・キーワード)。</summary>
+    Public Property SimpleRules As New List(Of SimpleSortRule)
 
     Public Function ToScanOptions() As ScanOptions
         Return New ScanOptions With {
@@ -21,7 +25,11 @@ Public Class AppSettings
             .Grouping = CType(Math.Max(0, Math.Min(2, Grouping)), DateGrouping),
             .ArchiveEnabled = ArchiveEnabled,
             .ArchiveAfterDays = Math.Max(1, ArchiveAfterDays),
-            .IncludeEmptyFolders = IncludeEmptyFolders}
+            .IncludeEmptyFolders = IncludeEmptyFolders,
+            .SameNamePolicy = CType(Math.Max(0, Math.Min(1, SameNamePolicy)),
+                                    Global.DownloadSeiriKoubou.SameNamePolicy),
+            .SimpleRules = If(SimpleRules, New List(Of SimpleSortRule)).
+                Select(Function(r) r.Clone()).ToList()}
     End Function
 End Class
 
@@ -59,7 +67,12 @@ Public Module SettingsStore
             If File.Exists(path) Then
                 Dim loaded = JsonSerializer.Deserialize(Of AppSettings)(
                     File.ReadAllText(path, Encoding.UTF8), JsonOptions)
-                If loaded IsNot Nothing Then Return loaded
+                If loaded IsNot Nothing Then
+                    If loaded.SimpleRules Is Nothing Then
+                        loaded.SimpleRules = New List(Of SimpleSortRule)
+                    End If
+                    Return loaded
+                End If
             End If
         Catch
             ' 壊れた設定は既定に戻す

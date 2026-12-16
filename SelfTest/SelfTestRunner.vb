@@ -54,6 +54,7 @@ Public Module SelfTestRunner
         TestEditionGates()
         TestWatcher(work)
         TestCustomRuleEscape(work)
+        TestSafeSkipAndSimpleRules(work)
         WriteSamples(outputDir)
 
         Dim summary = $"selftest: {_passed} passed, {_failed} failed"
@@ -106,6 +107,8 @@ Public Module SelfTestRunner
         Check("途中 crdownload検出", CategoryClassifier.IsIncompleteDownload("a.zip.crdownload"))
         Check("途中 part検出", CategoryClassifier.IsIncompleteDownload("a.iso.part"))
         Check("途中 通常ファイルは対象", Not CategoryClassifier.IsIncompleteDownload("a.zip"))
+        Check("途中 aria2検出", CategoryClassifier.IsIncompleteDownload("a.zip.aria2"))
+        Check("途中 !ut検出", CategoryClassifier.IsIncompleteDownload("a.zip.!ut"))
         CheckEqual("日付 年-月", "2026-03",
                    CategoryClassifier.DateFolderName(New DateTime(2026, 3, 5), DateGrouping.YearMonth))
         CheckEqual("日付 年", "2026",
@@ -318,20 +321,29 @@ Public Module SelfTestRunner
             .TargetFolder = "D:\Sample\Downloads",
             .Grouping = CInt(DateGrouping.Year),
             .ArchiveAfterDays = 45,
-            .WatchAutoExecute = True}
+            .WatchAutoExecute = True,
+            .SameNamePolicy = CInt(SameNamePolicy.Skip)}
+        settings.SimpleRules.Add(New SimpleSortRule With {
+            .Name = "請求書", .Extensions = "pdf", .Keyword = "請求",
+            .DestinationSubfolder = "仕事\請求書"})
         SettingsStore.SaveSettings(path, settings)
         Dim loaded = SettingsStore.LoadSettings(path)
         CheckEqual("設定 対象フォルダ往復", settings.TargetFolder, loaded.TargetFolder)
         Check("設定 日付分け往復", loaded.Grouping = CInt(DateGrouping.Year))
         Check("設定 アーカイブ日数往復", loaded.ArchiveAfterDays = 45)
         Check("設定 自動実行往復", loaded.WatchAutoExecute)
+        Check("設定 同名ポリシー往復", loaded.SameNamePolicy = CInt(SameNamePolicy.Skip))
+        Check("設定 簡単ルール往復", loaded.SimpleRules.Count = 1 AndAlso
+              loaded.SimpleRules(0).Keyword = "請求")
         Dim broken = IO.Path.Combine(work, "settings-broken.json")
         File.WriteAllText(broken, "{broken", New UTF8Encoding(False))
         Check("設定 壊れた設定は既定に戻る",
               SettingsStore.LoadSettings(broken).ArchiveAfterDays = 90)
         Dim scanOptions = loaded.ToScanOptions()
         Check("設定 スキャン条件へ変換", scanOptions.Grouping = DateGrouping.Year AndAlso
-              scanOptions.ArchiveAfterDays = 45)
+              scanOptions.ArchiveAfterDays = 45 AndAlso
+              scanOptions.SameNamePolicy = SameNamePolicy.Skip AndAlso
+              scanOptions.SimpleRules.Count = 1)
     End Sub
 
     ' ---------- 版ゲート ----------
@@ -418,6 +430,110 @@ Public Module SelfTestRunner
         Else
             Check("リンク ジャンクション作成不可のため省略", True)
         End If
+    End Sub
+
+
+    ' ---------- 安全なスキップ・簡単ルール・プレビュー鮮度・undo再試行 ----------
+
+    Private Sub TestSafeSkipAndSimpleRules(work As String)
+        Dim target = Path.Combine(work, "downloads-safe")
+        Dim now = New DateTime(2026, 12, 15, 12, 0, 0)
+        MakeFile(target, "請求書-12月.pdf", "invoice", now.AddDays(-1))
+        MakeFile(target, "manual.pdf", "manual", now.AddDays(-1))
+        MakeFile(target, "movie.mp4", "movie", now.AddDays(-1))
+        MakeFile(Path.Combine(target, "動画"), "movie.mp4", "existing", now.AddDays(-2))
+        MakeFile(target, "setup.zip", "zip", now.AddDays(-1))
+        MakeFile(target, "setup.zip.crdownload", "partial", now)
+        Dim busyPath = MakeFile(target, "busy.txt", "busy", now.AddDays(-1))
+
+        Dim rules As New List(Of SimpleSortRule) From {
+            New SimpleSortRule With {
+                .Name = "請求書", .Extensions = "pdf", .Keyword = "請求",
+                .DestinationSubfolder = "仕事\請求書"},
+            New SimpleSortRule With {
+                .Name = "壊れたルール", .Extensions = "", .Keyword = "",
+                .DestinationSubfolder = "どこか"}}
+        Check("簡単ルール 条件なしは不正", rules(1).Validate() <> "")
+        Check("簡単ルール ..は不正",
+              New SimpleSortRule With {.Extensions = "pdf",
+                  .DestinationSubfolder = "..\外"}.Validate() <> "")
+
+        Dim plan As CleanupPlan
+        Using busyStream As New FileStream(busyPath, FileMode.Open, FileAccess.ReadWrite,
+                                           FileShare.None)
+            plan = Planner.BuildPlan(New ScanOptions With {
+                .TargetFolder = target, .Grouping = DateGrouping.None,
+                .ArchiveEnabled = False, .IncludeEmptyFolders = False,
+                .NowOverride = now, .SimpleRules = rules,
+                .SameNamePolicy = SameNamePolicy.Skip})
+        End Using
+        Dim invoiceItem = plan.Items.FirstOrDefault(
+            Function(i) Path.GetFileName(i.SourcePath) = "請求書-12月.pdf")
+        Check("簡単ルール 拡張子+キーワードで振り分け先へ",
+              invoiceItem IsNot Nothing AndAlso
+              invoiceItem.DestinationPath = Path.Combine(
+                  target, "仕事", "請求書", "請求書-12月.pdf"),
+              $"(actual={If(invoiceItem?.DestinationPath, "なし")})")
+        Check("簡単ルール キーワード不一致は基本ルールへ",
+              plan.Items.Any(Function(i) Path.GetFileName(i.SourcePath) = "manual.pdf" AndAlso
+                                         i.Category = "文書"))
+        Check("同名スキップ 計画に入らず理由表示",
+              Not plan.Items.Any(Function(i) Path.GetFileName(i.SourcePath) = "movie.mp4") AndAlso
+              plan.Skipped.Any(Function(s) Path.GetFileName(s.Path) = "movie.mp4" AndAlso
+                                           s.Reason.Contains("同名")))
+        Check("途中 同名一時ファイルがある本体も対象外",
+              plan.Skipped.Any(Function(s) Path.GetFileName(s.Path) = "setup.zip"))
+        Check("使用中 開いているファイルは対象外",
+              plan.Skipped.Any(Function(s) Path.GetFileName(s.Path) = "busy.txt" AndAlso
+                                           s.Reason.Contains("使用中")))
+        Check("プレビュー 同名の扱いを表示",
+              Planner.FormatPlanPreview(plan).Contains("スキップ(上書きしない)"))
+
+        ' プレビュー後に変更されたファイルは実行しない
+        Dim staleTarget = Path.Combine(work, "downloads-stale")
+        Dim stalePath = MakeFile(staleTarget, "photo.jpg", "before", now.AddDays(-1))
+        Dim stalePlan = Planner.BuildPlan(New ScanOptions With {
+            .TargetFolder = staleTarget, .Grouping = DateGrouping.None,
+            .ArchiveEnabled = False, .IncludeEmptyFolders = False,
+            .NowOverride = now})
+        File.WriteAllText(stalePath, "after-longer-content", New UTF8Encoding(False))
+        Dim staleExecutor As New PlanExecutor(
+            New FakeRecycleBin(Path.Combine(work, "trash-stale")),
+            Path.Combine(work, "logs-stale"))
+        Dim staleResult = staleExecutor.Execute(stalePlan)
+        Check("鮮度 プレビュー後変更はスキップ",
+              staleResult.Failed = 1 AndAlso File.Exists(stalePath))
+
+        ' undo失敗は完了扱いにせず再試行できる
+        Dim undoTarget = Path.Combine(work, "downloads-undo-retry")
+        MakeFile(undoTarget, "a.txt", "a", now.AddDays(-1))
+        MakeFile(undoTarget, "b.txt", "b", now.AddDays(-1))
+        Dim undoPlan = Planner.BuildPlan(New ScanOptions With {
+            .TargetFolder = undoTarget, .Grouping = DateGrouping.None,
+            .ArchiveEnabled = False, .IncludeEmptyFolders = False,
+            .NowOverride = now})
+        Dim undoExecutor As New PlanExecutor(
+            New FakeRecycleBin(Path.Combine(work, "trash-undo")),
+            Path.Combine(work, "logs-undo"))
+        undoExecutor.Execute(undoPlan)
+        Dim movedB = Path.Combine(undoTarget, "文書", "b.txt")
+        Check("undo再試行 対象の説明が出る",
+              undoExecutor.PeekUndoSummary().Contains("2件"))
+        ' 移動先を1件消して一部失敗を作る(aは戻る)
+        File.Delete(movedB)
+        Dim firstUndo = undoExecutor.UndoLast()
+        Check("undo再試行 一部失敗を報告",
+              firstUndo.Failed = 1 AndAlso firstUndo.Succeeded = 1 AndAlso
+              File.Exists(Path.Combine(undoTarget, "a.txt")),
+              $"(ok={firstUndo.Succeeded} ng={firstUndo.Failed})")
+        ' 失敗分を直して再試行(消えたbを戻す)
+        MakeFile(Path.Combine(undoTarget, "文書"), "b.txt", "b", now.AddDays(-1))
+        Dim retryUndo = undoExecutor.UndoLast()
+        Check("undo再試行 失敗分だけ戻せる",
+              retryUndo.Failed = 0 AndAlso retryUndo.Succeeded = 1 AndAlso
+              File.Exists(Path.Combine(undoTarget, "b.txt")),
+              $"(ok={retryUndo.Succeeded} ng={retryUndo.Failed})")
+        Check("undo再試行 完了後は対象なし", undoExecutor.UndoLast().NothingToUndo)
     End Sub
 
     ' ---------- サンプル ----------
